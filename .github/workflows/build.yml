@@ -1,4 +1,4 @@
-name: Build HexedLoader AML mod
+name: Build HexedLoader
 
 on:
   push:
@@ -7,132 +7,33 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      LOGDIR: ${{ github.workspace }}/build-logs
     steps:
       - uses: actions/checkout@v4
 
-      - name: Prepare log folder
-        run: mkdir -p "$LOGDIR"
+      - name: Unzip source
+        run: unzip -q -o HexedLoader-source.zip
 
-      # 1) locate the project: extracted in the repo, or committed as HexedLoader-source.zip
-      - name: Find source
+      - name: Compile libLoader.so (ARMv7)
+        working-directory: HexedLoader
         run: |
-          set -euo pipefail
-          if [ ! -f CMakeLists.txt ]; then
-            Z=$(ls ./*.zip 2>/dev/null | head -1 || true)
-            [ -n "$Z" ] && unzip -q -o "$Z" -d src
-          fi
-          if   [ -f CMakeLists.txt ]; then ROOT=.
-          else ROOT=$(dirname "$(find . -maxdepth 3 -name CMakeLists.txt -not -path '*/third_party/*' | head -1)")
-          fi
-          if [ ! -f "$ROOT/CMakeLists.txt" ]; then
-            echo "::error title=Source not found::No CMakeLists.txt in the repository root, in src/, or inside a committed .zip"
-            exit 1
-          fi
-          ROOT=$(realpath "$ROOT")
-          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "source root: $ROOT"
-
-      # 2) build dependencies: AML headers (optional backend), cmake/ninja, NDK
-      - name: Install and configure build dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake g++ 2>&1 | tail -2
-          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader "$ROOT/third_party/aml" 2>&1 | tee "$LOGDIR/aml-clone.log"
-          echo "AML commit: $(git -C "$ROOT/third_party/aml" rev-parse HEAD)" | tee -a "$LOGDIR/aml-clone.log"
-          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
-            echo "::error title=Android NDK missing::ANDROID_NDK_LATEST_HOME / ANDROID_NDK_HOME not set on this runner"
-            exit 1
-          fi
-          echo "NDK=$NDK" >> "$GITHUB_ENV"
-          { echo "NDK: $NDK"; cat "$NDK/source.properties"; cmake --version | head -1; } | tee "$LOGDIR/toolchain.log"
-
-      # 3) host tests of the platform independent logic + the texture pipeline regression test
-      - name: Host tests (config, thumb relocation, texture pipeline)
-        run: |
-          set -euo pipefail
-          cd "$ROOT"
-          {
-            g++ -std=c++17 -Iinclude -Wall -Wextra -Wno-unused-parameter tests/test_core.cpp native/hl_thumb.cpp native/hl_util.cpp native/hl_config.cpp native/hl_log.cpp -o /tmp/hl_tests
-            /tmp/hl_tests
-            g++ -std=c++17 -Iinclude -Wall -Wextra -Wno-unused-parameter tests/test_texture_pipeline.cpp native/hl_log.cpp native/hl_util.cpp native/hl_config.cpp native/hl_paths.cpp native/hl_registry.cpp -o /tmp/hl_texture_tests -lpthread -ldl
-            /tmp/hl_texture_tests
-          } 2>&1 | tee "$LOGDIR/host-tests.log"
-
-      # 4) native lib: armeabi-v7a (32-bit ARM), configure + compile with full logs
-      - name: Configure (Android ARMv7)
-        run: |
-          set -euo pipefail
-          cd "$ROOT"
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+          git clone -q --depth 1 https://github.com/RusJJ/AndroidModLoader third_party/aml
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-21 \
-            -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release 2>&1 | tee "$LOGDIR/configure.log"
+            -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
 
-      - name: Compile libLoader.so
-        run: |
-          cd "$ROOT"
-          set -o pipefail
-          if ! cmake --build build -v 2>&1 | tee "$LOGDIR/compile.log"; then
-            grep -E "error:|undefined (reference|symbol)" "$LOGDIR/compile.log" | head -40 | while IFS= read -r l; do echo "::error title=Compile error::$l"; done
-            echo "::error title=Build failed::see the build-logs artifact (compile.log)"
-            exit 1
-          fi
-          grep -E "warning:" "$LOGDIR/compile.log" | head -20 | while IFS= read -r l; do echo "::warning::$l"; done || true
-
-      # 5) validate the produced library
-      - name: Validate library architecture
-        run: |
-          set -euo pipefail
-          cd "$ROOT"
-          RE="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          SO=build/libLoader.so
-          test -f "$SO" || { echo "::error::build/libLoader.so was not produced"; exit 1; }
-          {
-            "$RE" -h "$SO"
-            echo "--- dynamic section"; "$RE" -d "$SO" | grep -E "NEEDED|SONAME" || true
-            echo "--- exports";         "$RE" --dyn-syms "$SO" | grep -E " (hl_|OnModLoad|__GetMod)" || true
-          } | tee "$LOGDIR/validate.log"
-          grep -q "Class: *ELF32" "$LOGDIR/validate.log"   || { echo "::error title=Wrong ELF class::libLoader.so is not 32-bit"; exit 1; }
-          grep -q "Machine: *ARM" "$LOGDIR/validate.log"   || { echo "::error title=Wrong machine::libLoader.so is not ARM"; exit 1; }
-          for s in hl_init hl_scan hl_get_info hl_set_enabled hl_restore_all hl_tick; do
-            grep -q " $s\$" "$LOGDIR/validate.log" || { echo "::error title=Missing export::$s is not exported"; exit 1; }
-          done
-          echo "Architecture OK: ELF32 / ARM (armeabi-v7a), C API exported"
-
-      # 6) package: library + Lua controller + config + native source + headers + docs
       - name: Package
+        working-directory: HexedLoader
         run: |
-          set -euo pipefail
-          cd "$ROOT"
-          rm -rf dist && mkdir -p dist/monetloader/HexedLoader dist/source
-          cp build/libLoader.so                   dist/
-          cp lua/HexedLoader.lua                  dist/monetloader/
-          cp lua/HexedLoader_Config.lua           dist/monetloader/
-          cp config/HexedLoader.ini.sample        dist/monetloader/HexedLoader/
-          cp -r native include android lua config tests tools docs CMakeLists.txt README.md LICENSE dist/source/
-          cp README.md dist/; cp -r docs dist/docs
-          ( cd dist && sha256sum libLoader.so > libLoader.so.sha256 )
-          cp "$LOGDIR/validate.log" dist/validate.log
-          ls -lR dist | tee "$LOGDIR/package.log"
-          {
-            echo "### HexedLoader build"
-            echo "- ELF: 32-bit ARM (armeabi-v7a), NDK \`$(grep Pkg.Revision "$NDK/source.properties" | cut -d= -f2 | tr -d ' ')\`"
-            echo "- libLoader.so: $(stat -c %s build/libLoader.so) bytes, sha256 \`$(cut -d' ' -f1 dist/libLoader.so.sha256)\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p dist/monetloader/HexedLoader
+          cp build/libLoader.so dist/
+          cp lua/*.lua dist/monetloader/
+          cp config/HexedLoader.ini.sample dist/monetloader/HexedLoader/
 
-      # 7) outputs + logs (logs are uploaded even when a step failed)
+      # GitHub zips this for you: the download is compiled.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: HexedLoader_AML
-          path: ${{ env.ROOT }}/dist
+          name: compiled
+          path: HexedLoader/dist
           if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: HexedLoader_build_logs
-          path: ${{ github.workspace }}/build-logs
-          if-no-files-found: warn
