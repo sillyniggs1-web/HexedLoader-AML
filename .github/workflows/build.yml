@@ -1,0 +1,49 @@
+name: Build HexedLoader AML mod
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1) source: extracted in the repo, or committed as a .zip (HexedLoader-source.zip)
+      - name: Find source
+        run: |
+          Z=$(ls ./*.zip 2>/dev/null | head -1 || true)
+          [ -n "$Z" ] && unzip -q -o "$Z" -d src
+          ROOT=$(dirname "$(find . -maxdepth 3 -name CMakeLists.txt | head -1)")
+          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "source root: $ROOT"
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader "$ROOT/third_party/aml"
+
+      # 2) native lib: armeabi-v7a (32-bit)
+      - name: Build libLoader.so
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cd "$ROOT"
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-21 \
+            -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h build/libLoader.so | grep -E "Class|Machine"
+
+      # 3) same layout as the device: Android/media/<package>/monetloader/
+      - name: Package
+        run: |
+          cd "$ROOT"
+          mkdir -p dist/monetloader/HexedLoader
+          cp build/libLoader.so                   dist/
+          cp lua/HexedLoader.lua                  dist/monetloader/
+          cp lua/HexedLoader_Config.lua           dist/monetloader/
+          cp config/HexedLoader.ini.sample        dist/monetloader/HexedLoader/
+          ls -lR dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HexedLoader_AML
+          path: ${{ env.ROOT }}/dist
