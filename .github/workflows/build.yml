@@ -13,6 +13,16 @@ jobs:
       - name: Unzip source
         run: unzip -q -o HexedLoader-source.zip
 
+      # The native library and the Lua menu must be the same release.
+      - name: Version check
+        working-directory: HexedLoader
+        run: |
+          NATIVE=$(sed -n 's/.*HL_VERSION_STR *"\([^"]*\)".*/\1/p' include/hl_common.h)
+          LUA=$(sed -n 's/^script_version("\([^"]*\)").*/\1/p' lua/HexedLoader.lua)
+          echo "native=$NATIVE lua=$LUA"
+          [ -n "$NATIVE" ] && [ "$NATIVE" = "$LUA" ] || { echo "::error::version mismatch: native '$NATIVE' vs Lua '$LUA'"; exit 1; }
+          echo "HL_VERSION=$NATIVE" >> "$GITHUB_ENV"
+
       # Runs first, so a logic bug stops the build. CMake holds the file lists.
       - name: Host tests
         working-directory: HexedLoader
@@ -40,9 +50,15 @@ jobs:
           "$RE" --dyn-syms build/libLoader.so > syms.txt
           grep -q "Class: *ELF32" elf.txt || { echo "::error::libLoader.so is not 32-bit"; exit 1; }
           grep -q "Machine: *ARM" elf.txt || { echo "::error::libLoader.so is not ARM"; exit 1; }
-          for s in hl_init hl_scan hl_tick hl_get_info hl_set_enabled hl_restore_all hl_get_folder hl_set_folder_enabled; do
+          # every function the Lua menu calls through FFI
+          for s in hl_version hl_init hl_get_state hl_shutdown hl_is_first_run hl_get_root hl_set_root \
+                   hl_get_mode hl_set_mode hl_scan hl_get_count hl_get_info hl_get_folder hl_set_enabled \
+                   hl_set_folder_enabled hl_enable_all hl_reload hl_restore_all hl_tick hl_get_stats \
+                   hl_get_setting hl_set_setting hl_load_config hl_save_config hl_get_log hl_get_hook_report; do
             grep -q " $s\$" syms.txt || { echo "::error::missing export $s"; exit 1; }
           done
+          # the version compiled into the .so must be the one in the source
+          strings build/libLoader.so | grep -qx "$HL_VERSION" || { echo "::error::libLoader.so does not contain version $HL_VERSION"; exit 1; }
 
       - name: Package
         working-directory: HexedLoader
@@ -51,6 +67,7 @@ jobs:
           cp build/libLoader.so dist/
           cp lua/*.lua dist/monetloader/
           cp config/HexedLoader.ini.sample dist/monetloader/HexedLoader/
+          echo "$HL_VERSION" > dist/VERSION.txt
 
       # GitHub zips this for you: the download is compiled.zip
       - uses: actions/upload-artifact@v4
