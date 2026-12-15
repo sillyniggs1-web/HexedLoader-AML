@@ -23,6 +23,15 @@ jobs:
           [ -n "$NATIVE" ] && [ "$NATIVE" = "$LUA" ] || { echo "::error::version mismatch: native '$NATIVE' vs Lua '$LUA'"; exit 1; }
           echo "HL_VERSION=$NATIVE" >> "$GITHUB_ENV"
 
+      # Folders are walked at startup and on the manual refresh only. Fail the build if a timer path comes back.
+      - name: No periodic scanning
+        working-directory: HexedLoader
+        run: |
+          CALLS=$(grep -n 'RegScan()' native/*.cpp | grep -v '^native/hl_registry.cpp' | cut -d: -f1 | sort | uniq -c)
+          echo "$CALLS"
+          [ "$(grep -c 'RegScan()' native/hl_api.cpp)" = "1" ] && [ "$(grep -c 'RegScan()' native/hl_engine.cpp)" = "1" ] || { echo "::error::RegScan() must be called only from hl_scan (api) and Boot (engine)"; exit 1; }
+          grep -n 'rescan_interval\|rescanSec' native/*.cpp include/*.h && { echo "::error::periodic rescan setting is back"; exit 1; } || true
+
       # Runs first, so a logic bug stops the build. CMake holds the file lists.
       - name: Host tests
         working-directory: HexedLoader
