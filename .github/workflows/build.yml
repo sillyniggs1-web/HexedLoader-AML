@@ -13,15 +13,36 @@ jobs:
       - name: Unzip source
         run: unzip -q -o HexedLoader-source.zip
 
+      # Runs first, so a logic bug stops the build. CMake holds the file lists.
+      - name: Host tests
+        working-directory: HexedLoader
+        run: |
+          cmake -S . -B build-host -DHL_BUILD_TESTS=ON
+          cmake --build build-host -j --target hl_tests hl_texture_tests
+          ctest --test-dir build-host --output-on-failure
+
       - name: Compile libLoader.so (ARMv7)
         working-directory: HexedLoader
         run: |
           git clone -q --depth 1 https://github.com/RusJJ/AndroidModLoader third_party/aml
+          echo "AML commit: $(git -C third_party/aml rev-parse HEAD)"
           cmake -S . -B build \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-21 \
             -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j
+
+      - name: Check library
+        working-directory: HexedLoader
+        run: |
+          RE="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          "$RE" -h build/libLoader.so > elf.txt
+          "$RE" --dyn-syms build/libLoader.so > syms.txt
+          grep -q "Class: *ELF32" elf.txt || { echo "::error::libLoader.so is not 32-bit"; exit 1; }
+          grep -q "Machine: *ARM" elf.txt || { echo "::error::libLoader.so is not ARM"; exit 1; }
+          for s in hl_init hl_scan hl_tick hl_get_info hl_set_enabled hl_restore_all hl_get_folder hl_set_folder_enabled; do
+            grep -q " $s\$" syms.txt || { echo "::error::missing export $s"; exit 1; }
+          done
 
       - name: Package
         working-directory: HexedLoader
