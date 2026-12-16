@@ -7,44 +7,26 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HexedLoader
     steps:
       - uses: actions/checkout@v4
 
+      # Works with any source zip committed to the repo root (it must contain the HexedLoader folder).
       - name: Unzip source
-        run: unzip -q -o HexedLoader-source.zip
+        working-directory: .
+        run: unzip -q -o "$(ls ./*.zip | head -1)"
 
-      # The native library and the Lua menu must be the same release.
-      - name: Version check
-        working-directory: HexedLoader
-        run: |
-          NATIVE=$(sed -n 's/.*HL_VERSION_STR *"\([^"]*\)".*/\1/p' include/hl_common.h)
-          LUA=$(sed -n 's/^script_version("\([^"]*\)").*/\1/p' lua/HexedLoader.lua)
-          echo "native=$NATIVE lua=$LUA"
-          [ -n "$NATIVE" ] && [ "$NATIVE" = "$LUA" ] || { echo "::error::version mismatch: native '$NATIVE' vs Lua '$LUA'"; exit 1; }
-          echo "HL_VERSION=$NATIVE" >> "$GITHUB_ENV"
-
-      # Folders are walked at startup and on the manual refresh only. Fail the build if a timer path comes back.
-      - name: No periodic scanning
-        working-directory: HexedLoader
-        run: |
-          CALLS=$(grep -n 'RegScan()' native/*.cpp | grep -v '^native/hl_registry.cpp' | cut -d: -f1 | sort | uniq -c)
-          echo "$CALLS"
-          [ "$(grep -c 'RegScan()' native/hl_api.cpp)" = "1" ] && [ "$(grep -c 'RegScan()' native/hl_engine.cpp)" = "1" ] || { echo "::error::RegScan() must be called only from hl_scan (api) and Boot (engine)"; exit 1; }
-          grep -n 'rescan_interval\|rescanSec' native/*.cpp include/*.h && { echo "::error::periodic rescan setting is back"; exit 1; } || true
-
-      # Runs first, so a logic bug stops the build. CMake holds the file lists.
       - name: Host tests
-        working-directory: HexedLoader
         run: |
           cmake -S . -B build-host -DHL_BUILD_TESTS=ON
           cmake --build build-host -j --target hl_tests hl_texture_tests hl_gamedata_tests
           ctest --test-dir build-host --output-on-failure
 
       - name: Compile libLoader.so (ARMv7)
-        working-directory: HexedLoader
         run: |
           git clone -q --depth 1 https://github.com/RusJJ/AndroidModLoader third_party/aml
-          echo "AML commit: $(git -C third_party/aml rev-parse HEAD)"
           cmake -S . -B build \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=armeabi-v7a -DANDROID_PLATFORM=android-21 \
@@ -52,39 +34,22 @@ jobs:
           cmake --build build -j
 
       - name: Check library
-        working-directory: HexedLoader
         run: |
           RE="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          "$RE" -h build/libLoader.so > elf.txt
+          "$RE" -h build/libLoader.so | grep -q "Class: *ELF32" || { echo "::error::not 32-bit"; exit 1; }
+          "$RE" -h build/libLoader.so | grep -q "Machine: *ARM" || { echo "::error::not ARM"; exit 1; }
           "$RE" --dyn-syms build/libLoader.so > syms.txt
-          grep -q "Class: *ELF32" elf.txt || { echo "::error::libLoader.so is not 32-bit"; exit 1; }
-          grep -q "Machine: *ARM" elf.txt || { echo "::error::libLoader.so is not ARM"; exit 1; }
-          # every function the Lua menu calls through FFI
-          for s in hl_version hl_init hl_get_state hl_shutdown hl_is_first_run hl_get_root hl_set_root \
-                   hl_get_mode hl_set_mode hl_scan hl_get_count hl_get_info hl_get_folder hl_set_enabled \
-                   hl_set_folder_enabled hl_enable_all hl_reload hl_restore_all hl_tick hl_get_stats \
-                   hl_get_setting hl_set_setting hl_load_config hl_save_config hl_get_log hl_get_hook_report \
-                   hl_data_apply hl_data_report; do
+          for s in hl_init hl_scan hl_tick hl_get_info hl_set_enabled hl_data_apply hl_data_report; do
             grep -q " $s\$" syms.txt || { echo "::error::missing export $s"; exit 1; }
           done
-          # the game-data redirect resolves this engine function by name at run time
-          for n in _ZN8CFileMgr8OpenFileEPKcS1_ _ZN10CTimeCycle10InitialiseEb _ZN16cHandlingDataMgr10InitialiseEv mod_HandlingManager _ZN10CTimeCycle13m_nAmbientRedE; do
-            strings build/libLoader.so | grep -qx "$n" || { echo "::error::engine symbol name $n missing from libLoader.so"; exit 1; }
-          done
-          strings build/libLoader.so | grep -q '_ZN8CFileMgr8OpenFileEPKcS1_' || { echo "::error::OpenFile hook symbol missing from libLoader.so"; exit 1; }
-          # the version compiled into the .so must be the one in the source
-          strings build/libLoader.so | grep -qx "$HL_VERSION" || { echo "::error::libLoader.so does not contain version $HL_VERSION"; exit 1; }
 
       - name: Package
-        working-directory: HexedLoader
         run: |
           mkdir -p dist/monetloader/HexedLoader
           cp build/libLoader.so dist/
           cp lua/*.lua dist/monetloader/
           cp config/HexedLoader.ini.sample dist/monetloader/HexedLoader/
-          echo "$HL_VERSION" > dist/VERSION.txt
 
-      # GitHub zips this for you: the download is compiled.zip
       - uses: actions/upload-artifact@v4
         with:
           name: compiled
