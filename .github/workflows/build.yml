@@ -37,7 +37,7 @@ jobs:
         working-directory: HexedLoader
         run: |
           cmake -S . -B build-host -DHL_BUILD_TESTS=ON
-          cmake --build build-host -j --target hl_tests hl_texture_tests
+          cmake --build build-host -j --target hl_tests hl_texture_tests hl_gamedata_tests
           ctest --test-dir build-host --output-on-failure
 
       - name: Compile libLoader.so (ARMv7)
@@ -63,10 +63,14 @@ jobs:
           for s in hl_version hl_init hl_get_state hl_shutdown hl_is_first_run hl_get_root hl_set_root \
                    hl_get_mode hl_set_mode hl_scan hl_get_count hl_get_info hl_get_folder hl_set_enabled \
                    hl_set_folder_enabled hl_enable_all hl_reload hl_restore_all hl_tick hl_get_stats \
-                   hl_get_setting hl_set_setting hl_load_config hl_save_config hl_get_log hl_get_hook_report; do
+                   hl_get_setting hl_set_setting hl_load_config hl_save_config hl_get_log hl_get_hook_report \
+                   hl_data_apply hl_data_report; do
             grep -q " $s\$" syms.txt || { echo "::error::missing export $s"; exit 1; }
           done
           # the game-data redirect resolves this engine function by name at run time
+          for n in _ZN8CFileMgr8OpenFileEPKcS1_ _ZN10CTimeCycle10InitialiseEb _ZN16cHandlingDataMgr10InitialiseEv mod_HandlingManager _ZN10CTimeCycle13m_nAmbientRedE; do
+            strings build/libLoader.so | grep -qx "$n" || { echo "::error::engine symbol name $n missing from libLoader.so"; exit 1; }
+          done
           strings build/libLoader.so | grep -q '_ZN8CFileMgr8OpenFileEPKcS1_' || { echo "::error::OpenFile hook symbol missing from libLoader.so"; exit 1; }
           # the version compiled into the .so must be the one in the source
           strings build/libLoader.so | grep -qx "$HL_VERSION" || { echo "::error::libLoader.so does not contain version $HL_VERSION"; exit 1; }
