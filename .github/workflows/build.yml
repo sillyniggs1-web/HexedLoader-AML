@@ -14,14 +14,18 @@ jobs:
       - uses: actions/checkout@v4
 
       # Works with any source zip committed to the repo root (it must contain the HexedLoader folder).
+      # Keep only ONE zip in the root.
       - name: Unzip source
         working-directory: .
-        run: unzip -q -o "$(ls ./*.zip | head -1)"
+        run: |
+          [ "$(ls ./*.zip | wc -l)" = "1" ] || { echo "::error::keep exactly one .zip in the repository root"; exit 1; }
+          rm -rf HexedLoader
+          unzip -q -o ./*.zip
 
       - name: Host tests
         run: |
           cmake -S . -B build-host -DHL_BUILD_TESTS=ON
-          cmake --build build-host -j --target hl_tests hl_texture_tests hl_gamedata_tests
+          cmake --build build-host -j
           ctest --test-dir build-host --output-on-failure
 
       - name: Compile libLoader.so (ARMv7)
@@ -39,16 +43,14 @@ jobs:
           "$RE" -h build/libLoader.so | grep -q "Class: *ELF32" || { echo "::error::not 32-bit"; exit 1; }
           "$RE" -h build/libLoader.so | grep -q "Machine: *ARM" || { echo "::error::not ARM"; exit 1; }
           "$RE" --dyn-syms build/libLoader.so > syms.txt
-          for s in hl_init hl_scan hl_tick hl_get_info hl_set_enabled hl_data_apply hl_data_report; do
+          for s in OnModLoad __GetModInfo; do
             grep -q " $s\$" syms.txt || { echo "::error::missing export $s"; exit 1; }
           done
 
       - name: Package
         run: |
-          mkdir -p dist/monetloader/HexedLoader
-          cp build/libLoader.so dist/
-          cp lua/*.lua dist/monetloader/
-          cp config/HexedLoader.ini.sample dist/monetloader/HexedLoader/
+          mkdir -p dist
+          cp build/libLoader.so README.md dist/
 
       - uses: actions/upload-artifact@v4
         with:
